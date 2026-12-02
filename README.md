@@ -4,17 +4,25 @@ LabJudge Pro is an offline Java desktop tool for auditing and grading Java sourc
 
 ## Open the GUI
 
-- **Windows Explorer:** double-click `LabJudge.bat`. It compiles the project and opens the LabJudge Pro window.
-- **VS Code:** open `LABJudge.code-workspace` and install the recommended Extension Pack for Java. Select **LabJudge Pro (GUI)** in Run and Debug, then press **F5**. The Java extension's **Run Java** link above `main` also uses the project classpath. Code Runner's **Run Code** compiles a single file by default, so use the Java launch action. For tests, run **LabJudge Pro: Run engine tests** from **Tasks: Run Task**.
-- **Windows PowerShell:** from the repository folder, run `.\run.bat` to open the app or `.\test.bat` to run all engine tests.
+In VS Code, open `LABJudge.code-workspace` with the Extension Pack for Java installed. Open `src/labjudge/Main.java` and click **Run Java** above `main`, or press **F5** with **LabJudge Pro (GUI)** selected.
 
-| Task | Linux / macOS | Windows |
-| --- | --- | --- |
-| Build | `./build.sh` | `build.bat` |
-| Run | `./run.sh` | `run.bat` |
-| Run the test suites | `./test.sh` | `test.bat` |
+From a terminal in the repository folder, use the same JDK commands on Windows, Linux, or macOS.
 
-Set `JAVA_HOME` if your full JDK is outside your PATH. To open a project at startup, pass its path as the first argument to the run script.
+```text
+javac --release 17 -encoding UTF-8 -d out/classes -sourcepath src src/labjudge/Main.java
+java -cp out/classes labjudge.Main
+```
+
+To open a project at startup, append its path to the second command.
+
+## Run the engine tests
+
+```text
+javac --release 17 -encoding UTF-8 -d out/classes -sourcepath src tests/EngineTests.java
+java -ea -Djava.awt.headless=true -cp out/classes labjudge.EngineTests
+```
+
+## Using the app
 
 - **Student** can review findings, PBO evidence, file similarity, console tests, UML, and changes over time.
 - **Lecturer / Assistant** can apply one rubric and one test suite to multiple submissions, review similarity, edit overrides and notes, and export grades.
