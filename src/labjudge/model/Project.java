@@ -1,21 +1,32 @@
-package labjudge;
+package labjudge.model;
 
-import java.io.*;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.*;
-import java.util.*;
-import java.util.zip.*;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import labjudge.exception.InvalidProjectException;
 
-record Project(Path location, Map<String, String> sources) {
+public record Project(Path location, Map<String, String> sources) {
     private static final long LIMIT = 32L * 1024 * 1024;
     private static final Set<String> IGNORED =
             Set.of(".git", ".idea", ".vscode", "bin", "build", "out", "target");
 
-    Project {
+    public Project {
         sources = Collections.unmodifiableMap(new TreeMap<>(sources));
     }
 
-    static Project load(Path location) throws IOException {
+    public static Project load(Path location) throws IOException {
         location = location.toAbsolutePath().normalize();
         var sources = new TreeMap<String, String>();
         long remaining = LIMIT;
@@ -49,10 +60,11 @@ record Project(Path location, Map<String, String> sources) {
                     ZipEntry entry = entries.nextElement();
                     if (++count > 20_000) throw new IOException("Too many ZIP entries");
                     String name = entry.getName().replace('\\', '/');
-                    Path relative = Path.of(name);
-                    if (relative.isAbsolute() || name.matches("^[A-Za-z]:.*")
-                            || Arrays.asList(name.split("/")).contains(".."))
+                    if (name.startsWith("/") || name.matches("^[A-Za-z]:.*")
+                            || Arrays.asList(name.split("/")).contains("..")) {
                         throw new IOException("Unsafe ZIP entry: " + name);
+                    }
+                    Path relative = Path.of(name);
                     if (!entry.isDirectory() && isSource(relative)) {
                         try (var input = zip.getInputStream(entry)) {
                             remaining -= read(input, relative.normalize().toString(), remaining, sources);
@@ -71,10 +83,6 @@ record Project(Path location, Map<String, String> sources) {
         if (sources.values().stream().allMatch(String::isBlank))
             throw new InvalidProjectException("All Java source files are empty.");
         return new Project(location, sources);
-    }
-
-    static final class InvalidProjectException extends IOException {
-        InvalidProjectException(String message) { super(message); }
     }
 
     private static boolean isSource(Path path) {

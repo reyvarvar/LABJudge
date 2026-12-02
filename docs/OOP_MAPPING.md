@@ -4,7 +4,7 @@
 | --- | --- |
 | Encapsulation | Project snapshots defensively copy sources, test and rubric records validate values |
 | Abstraction | CodeAnalyzer, AnalysisRule, SimilarityStrategy, OutputComparator, ReportExporter and ProgressListener |
-| Inheritance | JavaAnalyzer, Jaccard, and the concrete report exporters extend abstract base types |
+| Inheritance | QualityAnalyzer, the token and structural similarity strategies, and the concrete report exporters extend abstract base types |
 | Polymorphism | The analyzer iterates rule callbacks, reports use ReportExporter, and test cases select an OutputComparator |
 | Collections | ArrayList for diagnostics, TreeMap for paths, HashSet for signatures, PriorityQueue for coupling |
 | Exceptions | Import, parsing, compiler availability, execution deadlines, submissions, rubrics and report writes expose domain-specific errors |

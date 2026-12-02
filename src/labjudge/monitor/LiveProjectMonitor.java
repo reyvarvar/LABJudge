@@ -1,11 +1,26 @@
-package labjudge;
+package labjudge.monitor;
 
-import java.io.*;
-import java.nio.file.*;
-import java.util.*;
-import java.util.concurrent.*;
+import java.io.IOException;
+import java.nio.file.ClosedWatchServiceException;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.StandardWatchEventKinds;
+import java.nio.file.WatchEvent;
+import java.nio.file.WatchKey;
+import java.nio.file.WatchService;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
-final class Monitor implements AutoCloseable {
+public final class LiveProjectMonitor implements AutoCloseable {
     private final WatchService watcher;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
@@ -16,7 +31,7 @@ final class Monitor implements AutoCloseable {
     private volatile boolean paused;
     private volatile boolean closed;
 
-    Monitor(Path root, Runnable rescan, java.util.function.Consumer<IOException> error) throws IOException {
+    public LiveProjectMonitor(Path root, Runnable rescan, java.util.function.Consumer<IOException> error) throws IOException {
         if (!Files.isDirectory(root)) throw new IOException("Live monitoring requires a project directory.");
         watcher = root.getFileSystem().newWatchService();
         this.rescan = rescan;
@@ -79,7 +94,7 @@ final class Monitor implements AutoCloseable {
         pending = scheduler.schedule(() -> { if (!paused && !closed) rescan.run(); }, 400, TimeUnit.MILLISECONDS);
     }
 
-    void pause(boolean value) {
+    public void pause(boolean value) {
         paused = value;
         if (!value) schedule();
     }
