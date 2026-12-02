@@ -9,6 +9,11 @@ final class Batch {
     static final class InvalidRubricException extends IllegalArgumentException {
         InvalidRubricException() { super("Rubric weights must be nonnegative and sum to 100."); }
     }
+    static final class InvalidSubmissionException extends java.io.IOException {
+        InvalidSubmissionException(Path path, Throwable cause) {
+            super("Unable to read submission " + path + ": " + cause.getMessage(), cause);
+        }
+    }
     record Rubric(int functional, int quality, int oop, int reliability) {
         Rubric {
             if (functional < 0 || quality < 0 || oop < 0 || reliability < 0
@@ -26,7 +31,9 @@ final class Batch {
         try {
             for (Path path : submissions) completion.submit(() -> {
                 try {
-                    Project project = Project.load(path);
+                    Project project;
+                    try { project = Project.load(path); }
+                    catch (java.io.IOException ex) { throw new InvalidSubmissionException(path, ex); }
                     Analysis.Result analysis = new Analysis.JavaAnalyzer().analyze(project);
                     Grader.Result result = Grader.grade(project, main, cases, approved);
                     Boolean compiled = result.compilation().success();
@@ -42,7 +49,7 @@ final class Batch {
                             + quality * rubric.quality() + oop * rubric.oop() + reliability * rubric.reliability();
                     return new Row(path, functional, available == 0 ? null : points / available,
                             quality, oop, reliability, String.join("\n", result.compilation().diagnostics()),
-                            documents(project, analysis, path.getFileName() + "/"));
+                            documents(project, analysis, path.toAbsolutePath().normalize() + "/"));
                 } catch (java.io.IOException | RuntimeException ex) {
                     return new Row(path, null, null, 0, 0, 0, ex.toString(), List.of());
                 }
@@ -62,6 +69,6 @@ final class Batch {
 
     static List<Similarity.Document> documents(Project project, Analysis.Result result, String prefix) {
         return project.sources().entrySet().stream().map(entry -> new Similarity.Document(prefix + entry.getKey(),
-                entry.getValue(), result.structures().getOrDefault(entry.getKey(), List.of()))).toList();
+                entry.getValue(), result.structures().getOrDefault(entry.getKey(), List.of()), prefix)).toList();
     }
 }

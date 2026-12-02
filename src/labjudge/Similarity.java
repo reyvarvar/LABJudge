@@ -15,7 +15,9 @@ final class Similarity {
             + "static strictfp super switch synchronized this throw throws transient try void volatile while "
             + "true false null record sealed permits var yield").split(" "));
 
-    record Document(String label, String code, List<?> structure) {}
+    record Document(String label, String code, List<?> structure, String submission) {
+        Document(String label, String code, List<?> structure) { this(label, code, structure, ""); }
+    }
     record Match(Document left, Document right, boolean exact, double tokens, double structure) {
         double score() { return exact ? 1 : Math.max(tokens, structure); }
     }
@@ -31,6 +33,11 @@ final class Similarity {
     private record Signature(Document document, String digest, Set<List<String>> tokens, Set<List<?>> structure) {}
 
     static List<Match> compare(List<Document> documents, List<Document> starter, double threshold) {
+        return compare(documents, starter, threshold, false);
+    }
+
+    static List<Match> compare(List<Document> documents, List<Document> starter, double threshold,
+                               boolean acrossSubmissions) {
         var ignoredTokens = new HashSet<List<String>>();
         var ignoredDigests = new HashSet<String>();
         var ignoredStructure = new HashSet<List<?>>();
@@ -54,6 +61,7 @@ final class Similarity {
         for (int i = 0; i < signatures.size(); i++) {
             for (int j = i + 1; j < signatures.size(); j++) {
                 Signature a = signatures.get(i), b = signatures.get(j);
+                if (acrossSubmissions && a.document().submission().equals(b.document().submission())) continue;
                 var match = new Match(a.document(), b.document(), a.digest().equals(b.digest()),
                         strategy.compare(a.tokens(), b.tokens()), strategy.compare(a.structure(), b.structure()));
                 if (match.score() >= threshold) matches.add(match);

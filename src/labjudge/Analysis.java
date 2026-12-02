@@ -62,11 +62,19 @@ final class Analysis {
             "Swing GUI", "Event Handling", "Multithreading", "Synchronization");
     private static final Pattern TODO = Pattern.compile("//[^\\r\\n]*|/\\*[\\s\\S]*?\\*/|\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'");
 
+    private static URI sourceUri(String name) {
+        try {
+            return new URI("mem", null, "/" + name.replace('\\', '/'), null);
+        } catch (java.net.URISyntaxException ex) {
+            throw new IllegalArgumentException("Invalid source path: " + name, ex);
+        }
+    }
+
     static final class Source extends SimpleJavaFileObject {
         final String name;
         final String code;
         Source(String name, String code) {
-            super(URI.create("mem:///" + name.replaceAll("[^a-zA-Z0-9_./$-]", "_")), Kind.SOURCE);
+            super(sourceUri(name), Kind.SOURCE);
             this.name = name;
             this.code = code;
         }
@@ -75,8 +83,12 @@ final class Analysis {
         @Override public String getName() { return name; }
         @Override public boolean isNameCompatible(String simpleName, Kind kind) {
             return kind == Kind.SOURCE && (name.equals(simpleName + ".java")
-                    || name.endsWith("/" + simpleName + ".java"));
+                    || name.replace('\\', '/').endsWith("/" + simpleName + ".java"));
         }
+    }
+
+    static final class SourceParsingException extends IOException {
+        SourceParsingException(IOException cause) { super("Unable to read Java syntax", cause); }
     }
 
     interface CodeAnalyzer { Result analyze(Project project) throws IOException; }
@@ -106,13 +118,30 @@ final class Analysis {
                 var task = (JavacTask) compiler.getTask(null, files, diagnostics,
                         List.of("--release", "17", "-proc:none"), null, inputs);
                 var positions = Trees.instance(task).getSourcePositions();
-                for (CompilationUnitTree unit : task.parse()) {
+                var units = new ArrayList<CompilationUnitTree>();
+                for (CompilationUnitTree unit : task.parse()) units.add(unit);
+                var hierarchy = new HashMap<String, Set<String>>();
+                for (var unit : units) {
+                    new TreeScanner<Void, Void>() {
+                        @Override public Void visitClass(ClassTree type, Void unused) {
+                            var parents = hierarchy.computeIfAbsent(type.getSimpleName().toString(),
+                                    key -> new HashSet<>());
+                            if (type.getExtendsClause() != null) parents.add(rawType(type.getExtendsClause().toString()));
+                            type.getImplementsClause().forEach(parent -> parents.add(rawType(parent.toString())));
+                            return super.visitClass(type, unused);
+                        }
+                    }.scan(unit, null);
+                }
+                for (CompilationUnitTree unit : units) {
                     Source input = byUri.get(unit.getSourceFile().toUri());
-                    var scan = new Scan(unit, positions, input, findings, evidence, types, metrics, rules);
+                    assert input != null : "Parsed source must match its in-memory input";
+                    var scan = new Scan(unit, positions, input, findings, evidence, types, metrics, rules, hierarchy);
                     scan.scan(unit, null);
                     scan.comments();
                     structures.put(input.name, List.copyOf(scan.structure));
                 }
+            } catch (IOException ex) {
+                throw new SourceParsingException(ex);
             }
             for (var issue : diagnostics.getDiagnostics()) {
                 if (issue.getKind() == Diagnostic.Kind.ERROR) {
@@ -145,10 +174,11 @@ final class Analysis {
         final List<Tree.Kind> structure = new ArrayList<>();
         final Deque<Tree> ancestors = new ArrayDeque<>();
         final Deque<String> owners = new ArrayDeque<>();
-        final Set<String> strings = new HashSet<>();
+        final Deque<Set<String>> stringScopes = new ArrayDeque<>();
+        final Map<String, Set<String>> hierarchy;
 
         Scan(CompilationUnitTree unit, SourcePositions positions, Source input, List<Finding> findings,
-             List<Evidence> evidence, List<Type> types, List<Metric> metrics, List<AnalysisRule> rules) {
+             List<Evidence> evidence, List<Type> types, List<Metric> metrics, List<AnalysisRule> rules, Map<String, Set<String>> hierarchy) {
             this.unit = unit;
             this.positions = positions;
             this.input = input;
@@ -157,6 +187,8 @@ final class Analysis {
             this.types = types;
             this.metrics = metrics;
             this.rules = rules;
+            this.hierarchy = hierarchy;
+            stringScopes.push(new HashSet<>());
         }
 
         @Override public Void scan(Tree tree, Void unused) {
@@ -165,12 +197,22 @@ final class Analysis {
                 structure.add(tree.getKind());
             boolean owner = tree instanceof ClassTree;
             if (tree instanceof ClassTree ct) owners.push(ct.getSimpleName().toString());
+            boolean scope = owner || tree instanceof MethodTree || tree instanceof BlockTree || tree instanceof LambdaExpressionTree;
+            if (scope) stringScopes.push(new HashSet<>());
+            if (tree instanceof ClassTree ct) {
+                for (Tree member : ct.getMembers()) {
+                    if (member instanceof VariableTree var && var.getType() != null
+                            && rawType(var.getType().toString()).equals("String"))
+                        stringScopes.peek().add(var.getName().toString());
+                }
+            }
             for (AnalysisRule rule : rules) rule.inspect(tree, this);
             ancestors.push(tree);
             try { return super.scan(tree, unused); }
             finally {
                 ancestors.pop();
                 if (owner) owners.pop();
+                if (scope) stringScopes.pop();
             }
         }
 
@@ -185,14 +227,23 @@ final class Analysis {
         }
         void evidence(Tree tree, String topic, Status status, String explanation) {
             long start = positions.getStartPosition(unit, tree);
-            String snippet = start < 0 ? "" : input.code.substring((int) start)
-                    .lines().findFirst().orElse("").strip();
+            String snippet = start < 0 ? "" : input.code.substring((int) start,
+                    snippetEnd(input.code, (int) start)).strip();
             evidence.add(new Evidence(topic, status, Objects.toString(owners.peek(), ""), input.name,
                     line(tree), snippet, explanation));
         }
         void hit(Tree tree, String topic, String explanation) {
             evidence(tree, topic, Status.DETECTED, explanation);
         }
+        private static int snippetEnd(String source, int start) {
+            int end = Math.min(source.length(), start + 240);
+            for (int i = start; i < end; i++) {
+                char ch = source.charAt(i);
+                if (ch == '\n' || ch == '\r') return i;
+            }
+            return end;
+        }
+
         void comments() {
             var matcher = TODO.matcher(input.code);
             while (matcher.find()) if (matcher.group().startsWith("/") &&
@@ -243,7 +294,7 @@ final class Analysis {
                 scan.hit(tree, "Synchronization", "Synchronized method");
         } else if (tree instanceof VariableTree variable && variable.getType() != null) {
             String type = variable.getType().toString();
-            if (type.equals("String") || type.equals("java.lang.String")) scan.strings.add(variable.getName().toString());
+            if (type.equals("String") || type.equals("java.lang.String")) scan.stringScopes.peek().add(variable.getName().toString());
             if (scan.ancestors.peek() instanceof ClassTree) {
                 var flags = variable.getModifiers().getFlags();
                 if (flags.contains(javax.lang.model.element.Modifier.PRIVATE))
@@ -254,14 +305,27 @@ final class Analysis {
                             "Public mutable field", "Use a private field and controlled access.");
             }
             if (variable.getInitializer() instanceof NewClassTree creation
-                    && type.matches("(?:.*\\.)?(?:List|Set|Map|Collection|Iterable|Runnable|CharSequence)(?:<.*>)?")
-                    && !creation.getIdentifier().toString().equals(type))
+                    && !rawType(creation.getIdentifier().toString()).equals(rawType(type))
+                    && (isSupertype(rawType(creation.getIdentifier().toString()), rawType(type), scan.hierarchy, new HashSet<>())
+                    || type.matches("(?:.*\\.)?(?:List|Set|Map|Collection|Iterable|Runnable|CharSequence)(?:<.*>)?")))
                 scan.hit(tree, "Polymorphism", "Abstraction-typed reference holds a concrete implementation");
             else if (variable.getInitializer() instanceof NewClassTree creation
                     && !type.equals(creation.getIdentifier().toString()) && !type.equals("var"))
                 scan.evidence(tree, "Polymorphism", Status.NEEDS_MANUAL_REVIEW,
                         "Review the declared reference type and assigned implementation");
         }
+    }
+
+    private static String rawType(String type) {
+        int generic = type.indexOf('<');
+        String base = generic < 0 ? type : type.substring(0, generic);
+        return base.substring(base.lastIndexOf('.') + 1);
+    }
+
+    private static boolean isSupertype(String type, String target, Map<String, Set<String>> hierarchy, Set<String> seen) {
+        if (!seen.add(type)) return false;
+        return hierarchy.getOrDefault(type, Set.of()).stream()
+                .anyMatch(parent -> parent.equals(target) || isSupertype(parent, target, hierarchy, seen));
     }
 
     private static void inspectType(ClassTree tree, Scan scan) {
@@ -333,7 +397,8 @@ final class Analysis {
             ExpressionTree left = binary.getLeftOperand(), right = binary.getRightOperand();
             if (left.getKind() != Tree.Kind.NULL_LITERAL && right.getKind() != Tree.Kind.NULL_LITERAL
                     && (left.getKind() == Tree.Kind.STRING_LITERAL || right.getKind() == Tree.Kind.STRING_LITERAL
-                    || scan.strings.contains(left.toString()) || scan.strings.contains(right.toString())))
+                    || scan.stringScopes.stream().anyMatch(scope -> scope.contains(left.toString())
+                    || scope.contains(right.toString()))))
                 scan.issue(tree, "STRING_IDENTITY", Severity.HIGH, Category.RELIABILITY,
                         "POTENTIAL ISSUE: String reference identity used for comparison",
                         "Use equals or Objects.equals for content comparison.");

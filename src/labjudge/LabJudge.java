@@ -48,11 +48,14 @@ public final class LabJudge extends JFrame {
     private final JTable outcomes = table("Test", "Status", "Output", "Error");
     private final JTable batchTable = table("Submission", "Functional", "Quality", "OOP", "Reliability",
             "Rubric score", "Override", "Note", "Diagnostics");
+    private final javax.swing.table.TableRowSorter<DefaultTableModel> batchSorter =
+            new javax.swing.table.TableRowSorter<>(model(batchTable));
     private final JTextField mainClass = new JTextField("Main", 20);
     private final JLabel monitorStatus = new JLabel("Monitoring stopped");
     private final JSpinner threshold = new JSpinner(new SpinnerNumberModel(70, 1, 100, 5));
     private final Reports.History history = new Reports.History(
-            Path.of(System.getProperty("user.home"), ".labjudge", "history.tsv"));
+            Path.of(System.getProperty("labjudge.dataDir",
+                    Path.of(System.getProperty("user.home"), ".labjudge").toString()), "history.tsv"));
     private final List<Grader.TestCase> testCases = new ArrayList<>();
     private final Map<Analysis.Category, Integer> weights = new EnumMap<>(Analysis.WEIGHTS);
     private final Set<String> topics = new LinkedHashSet<>(Analysis.TOPICS);
@@ -72,7 +75,8 @@ public final class LabJudge extends JFrame {
         super("LabJudge Pro");
         setDefaultCloseOperation(DISPOSE_ON_CLOSE);
         setMinimumSize(new Dimension(960, 610));
-        setSize(1240, 775);
+        var screen = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
+        setSize(Math.min(1240, screen.width), Math.min(775, Math.max(610, screen.height - 56)));
         setLocationRelativeTo(null);
         var shell = new JPanel(new BorderLayout(12, 12));
         shell.setBorder(new EmptyBorder(14, 14, 12, 14));
@@ -131,6 +135,11 @@ public final class LabJudge extends JFrame {
                         ((Number) model(findings).getValueAt(row, 3)).longValue());
             }
         });
+        findings.addMouseListener(new MouseAdapter() {
+            @Override public void mouseClicked(MouseEvent event) {
+                if (event.getClickCount() == 2) openFinding();
+            }
+        });
         cards.add(page(bar(button("Open finding", this::openFinding)),
                 split(scroll(findings), scroll(metrics))), PAGES[2]);
         var similarityBody = page(heatmap, scroll(matches));
@@ -141,7 +150,7 @@ public final class LabJudge extends JFrame {
         cards.add(page(bar(button("Customize checklist", this::editChecklist)), scroll(checklist)), PAGES[4]);
         var compilationResults = split(scroll(diagnostics), scroll(outcomes));
         cards.add(page(bar(new JLabel("Main class"), mainClass, button("Add test", () -> editTest(-1)),
-                button("Edit", () -> editTest(selectedTest())), button("Remove", this::removeTest),
+                button("Edit", () -> { if (selectedTest() >= 0) editTest(selectedTest()); }), button("Remove", this::removeTest),
                 button("Compile", () -> grade(false)), button("Run tests", () -> grade(true)),
                 button("Cancel", this::cancel)), split(scroll(tests), compilationResults)), PAGES[5]);
         var filter = new JTextField(16);
@@ -156,9 +165,17 @@ public final class LabJudge extends JFrame {
                 button("Project TXT", () -> export(new Reports.Text(), "txt", false)),
                 button("Project HTML", () -> export(new Reports.Html(), "html", false)),
                 button("UML PNG", () -> exportPng(uml))), new JLabel("Project reports include scores and findings.")), PAGES[9]);
+        batchTable.setRowSorter(batchSorter);
+        for (int column = 1; column <= 6; column++) {
+            batchSorter.setComparator(column, Comparator.comparingDouble(LabJudge::sortableScore));
+        }
+        var batchFilter = new JTextField(12);
+        batchFilter.addActionListener(event -> batchSorter.setRowFilter(batchFilter.getText().isBlank() ? null
+                : RowFilter.regexFilter("(?i)" + Pattern.quote(batchFilter.getText().strip()), 0, 7, 8)));
         cards.add(page(bar(button("Select submissions", this::chooseSubmissions), button("Rubric", this::editRubric),
                 button("Grade batch", this::gradeBatch), button("Cancel", this::cancel),
-                button("Batch CSV", () -> export(new Reports.Csv(), "csv", true))), scroll(batchTable)), PAGES[10]);
+                button("Batch CSV", () -> export(new Reports.Csv(), "csv", true)),
+                new JLabel("Filter + Enter"), batchFilter), scroll(batchTable)), PAGES[10]);
     }
 
     private void refreshNavigation() {
@@ -355,7 +372,7 @@ public final class LabJudge extends JFrame {
                 : Batch.documents(project, analysis, "");
         var excluded = starter;
         double minimum = (Integer) threshold.getValue() / 100.0;
-        work("Comparing Java sources", () -> Similarity.compare(documents, excluded, minimum), values -> {
+        work("Comparing Java sources", () -> Similarity.compare(documents, excluded, minimum, across), values -> {
             displayedMatches = values;
             heatmap.matches = values;
             heatmap.repaint();
@@ -559,8 +576,7 @@ public final class LabJudge extends JFrame {
             if (batchTable.isEditing() && !batchTable.getCellEditor().stopCellEditing()) return;
             rows.add(List.of("Submission", "Functional", "Quality", "OOP", "Reliability", "Rubric score",
                     "Override", "Final grade", "Note", "Diagnostics"));
-            for (int i = 0; i < batchTable.getRowCount(); i++) {
-                int modelRow = batchTable.convertRowIndexToModel(i);
+            for (int modelRow = 0; modelRow < model(batchTable).getRowCount(); modelRow++) {
                 var row = new ArrayList<String>();
                 for (int j = 0; j < batchTable.getColumnCount(); j++)
                     row.add(Objects.toString(model(batchTable).getValueAt(modelRow, j), ""));
@@ -600,7 +616,7 @@ public final class LabJudge extends JFrame {
             @Override protected void done() {
                 active = null;
                 try {
-                    if (isCancelled()) status.setText("Operation cancelled.");
+                    if (isCancelled()) status.setText(Grader.Status.CANCELLED.toString());
                     else {
                         T value = get();
                         status.setText(label + " complete.");
@@ -662,6 +678,11 @@ public final class LabJudge extends JFrame {
         if (Arrays.stream(values).anyMatch(value -> value < 0 || value > 100)
                 || Arrays.stream(values).sum() != 100) throw new Batch.InvalidRubricException();
         return values;
+    }
+
+    private static double sortableScore(Object value) {
+        try { return Double.parseDouble(Objects.toString(value, "")); }
+        catch (NumberFormatException ex) { return -1; }
     }
 
     private static String display(Double number) {

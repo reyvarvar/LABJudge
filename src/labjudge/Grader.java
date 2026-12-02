@@ -36,6 +36,14 @@ final class Grader {
     }
 
     record Outcome(String name, Status status, String stdout, String stderr, int weight) {}
+    static final class CompilationException extends IOException {
+        CompilationException(String message) { super(message); }
+    }
+
+    static final class ExecutionTimeoutException extends IOException {
+        ExecutionTimeoutException(long timeoutMs) { super("Execution exceeded " + timeoutMs + " ms"); }
+    }
+
     record Compilation(boolean success, List<String> diagnostics) {}
     record Result(Compilation compilation, List<Outcome> outcomes) {
         double correctness() {
@@ -67,7 +75,7 @@ final class Grader {
 
     private static Compilation compile(Project project, Path output) throws IOException {
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
-        if (compiler == null) throw new IOException("Run LabJudge with a full JDK");
+        if (compiler == null) throw new CompilationException("Run LabJudge with a full JDK");
         var diagnostics = new DiagnosticCollector<JavaFileObject>();
         try (var files = compiler.getStandardFileManager(diagnostics, Locale.ROOT, StandardCharsets.UTF_8)) {
             var inputs = project.sources().entrySet().stream()
@@ -101,12 +109,14 @@ final class Grader {
             }
         });
         try {
-            if (!process.waitFor(test.timeoutMs(), TimeUnit.MILLISECONDS)) return empty(test, Status.TIME_LIMIT_EXCEEDED);
+            if (!process.waitFor(test.timeoutMs(), TimeUnit.MILLISECONDS)) throw new ExecutionTimeoutException(test.timeoutMs());
             Capture out = stdout.get(1, TimeUnit.SECONDS), err = stderr.get(1, TimeUnit.SECONDS);
             Status status = out.truncated() || err.truncated() ? Status.OUTPUT_LIMIT_EXCEEDED
                     : process.exitValue() != 0 ? Status.RUNTIME_ERROR
                     : test.comparison().matches(out.text(), test.output()) ? Status.ACCEPTED : Status.WRONG_ANSWER;
             return new Outcome(test.name(), status, out.text(), err.text(), test.weight());
+        } catch (ExecutionTimeoutException ex) {
+            return new Outcome(test.name(), Status.TIME_LIMIT_EXCEEDED, "", ex.getMessage(), test.weight());
         } catch (ExecutionException | TimeoutException ex) {
             return new Outcome(test.name(), Status.RUNTIME_ERROR, "", ex.getMessage(), test.weight());
         } finally {

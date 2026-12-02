@@ -20,20 +20,27 @@ record Project(Path location, Map<String, String> sources) {
         var sources = new TreeMap<String, String>();
         long remaining = LIMIT;
         if (Files.isDirectory(location)) {
-            try (var paths = Files.walk(location)) {
-                var iterator = paths.iterator();
-                while (iterator.hasNext()) {
-                    Path file = iterator.next();
-                    Path relative = location.relativize(file);
-                    if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
-                            || !isSource(relative)) continue;
-                    try (var input = Files.newInputStream(file)) {
-                        remaining -= read(input, relative.toString(), remaining, sources);
-                    }
+            Path root = location;
+            Files.walkFileTree(root, new SimpleFileVisitor<>() {
+                private long budget = LIMIT;
+
+                @Override public FileVisitResult preVisitDirectory(Path directory,
+                        java.nio.file.attribute.BasicFileAttributes attrs) {
+                    return !directory.equals(root) && IGNORED.contains(directory.getFileName().toString())
+                            ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
                 }
-            } catch (UncheckedIOException ex) {
-                throw ex.getCause();
-            }
+
+                @Override public FileVisitResult visitFile(Path file,
+                        java.nio.file.attribute.BasicFileAttributes attrs) throws IOException {
+                    Path relative = root.relativize(file);
+                    if (attrs.isRegularFile() && isSource(relative)) {
+                        try (var input = Files.newInputStream(file)) {
+                            budget -= read(input, relative.toString(), budget, sources);
+                        }
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+            });
         } else if (location.toString().endsWith(".zip")) {
             try (var zip = new ZipFile(location.toFile(), StandardCharsets.UTF_8)) {
                 var entries = zip.entries();
@@ -60,8 +67,14 @@ record Project(Path location, Map<String, String> sources) {
                 read(input, location.getFileName().toString(), remaining, sources);
             }
         }
-        if (sources.isEmpty()) throw new IOException("The project contains no Java files");
+        if (sources.isEmpty()) throw new InvalidProjectException("The project contains no Java files");
+        if (sources.values().stream().allMatch(String::isBlank))
+            throw new InvalidProjectException("All Java source files are empty.");
         return new Project(location, sources);
+    }
+
+    static final class InvalidProjectException extends IOException {
+        InvalidProjectException(String message) { super(message); }
     }
 
     private static boolean isSource(Path path) {
