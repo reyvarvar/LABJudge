@@ -2,6 +2,12 @@
 
 LabJudge Pro is an offline Java desktop tool for auditing and grading Java source projects. It uses Swing and the public Javac Compiler Tree API. The only application prerequisite is a full JDK 17 or newer. To open the Swing window you also need a graphical session.
 
+## Open the GUI
+
+- **Windows Explorer:** double-click `LabJudge.bat`. It compiles the project and opens the LabJudge Pro window.
+- **VS Code:** open `LABJudge.code-workspace` and install the recommended Extension Pack for Java. Select **LabJudge Pro (GUI)** in Run and Debug, then press **F5**. The Java extension's **Run Java** link above `main` also uses the project classpath. Code Runner's **Run Code** compiles a single file by default, so use the Java launch action. For tests, run **LabJudge Pro: Run engine tests** from **Tasks: Run Task**.
+- **Windows PowerShell:** from the repository folder, run `.\run.bat` to open the app or `.\test.bat` to run all engine tests.
+
 | Task | Linux / macOS | Windows |
 | --- | --- | --- |
 | Build | `./build.sh` | `build.bat` |

@@ -1,0 +1,14 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "type": "java",
+            "request": "launch",
+            "name": "LabJudge Pro (GUI)",
+            "mainClass": "labjudge.Main",
+            "projectName": "LABJudge",
+            "cwd": "${workspaceFolder}",
+            "vmArgs": "-ea"
+        }
+    ]
+}
